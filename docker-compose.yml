@@ -1,0 +1,290 @@
+version: '3.8'
+
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: scada-postgres
+    environment:
+      POSTGRES_USER: scada_admin
+      POSTGRES_PASSWORD: scada_password_2024
+      POSTGRES_DB: scada_db
+      TZ: Asia/Shanghai
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./database/postgres:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U scada_admin -d scada_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  mongodb:
+    image: mongo:6-jammy
+    container_name: scada-mongodb
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: scada_admin
+      MONGO_INITDB_ROOT_PASSWORD: scada_password_2024
+      MONGO_INITDB_DATABASE: scada_digital_twin
+      TZ: Asia/Shanghai
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+      - ./database/mongodb/init.js:/docker-entrypoint-initdb.d/init.js:ro
+    healthcheck:
+      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  influxdb:
+    image: influxdb:2.7-alpine
+    container_name: scada-influxdb
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: scada_admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: scada_password_2024
+      DOCKER_INFLUXDB_INIT_ORG: scada_org
+      DOCKER_INFLUXDB_INIT_BUCKET: scada_bucket
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: scada_admin_token_2024
+      TZ: Asia/Shanghai
+    ports:
+      - "8086:8086"
+    volumes:
+      - influxdb_data:/var/lib/influxdb2
+      - ./historian/influxdb/config.yml:/etc/influxdb2/config.yml:ro
+    healthcheck:
+      test: ["CMD", "influx", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  opc-gateway:
+    build:
+      context: ./opc-gateway
+      dockerfile: Dockerfile
+    container_name: scada-opc-gateway
+    environment:
+      OPC_SERVER_URL: ${OPC_SERVER_URL:-opc.tcp://localhost:4840}
+      OPC_USERNAME: ${OPC_USERNAME:-}
+      OPC_PASSWORD: ${OPC_PASSWORD:-}
+      SIMULATION_MODE: "true"
+      HOST: 0.0.0.0
+      PORT: 8000
+      LOG_LEVEL: info
+      TZ: Asia/Shanghai
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  telegraf:
+    build:
+      context: ./historian
+      dockerfile: Dockerfile.telegraf
+    container_name: scada-telegraf
+    environment:
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_TOKEN: scada_admin_token_2024
+      INFLUXDB_ORG: scada_org
+      INFLUXDB_BUCKET: scada_bucket
+      OPC_GATEWAY_URL: http://opc-gateway:8000
+      TZ: Asia/Shanghai
+    volumes:
+      - ./historian/telegraf/telegraf.conf:/etc/telegraf/telegraf.conf:ro
+    depends_on:
+      influxdb:
+        condition: service_healthy
+      opc-gateway:
+        condition: service_healthy
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  historian:
+    build:
+      context: ./historian
+      dockerfile: Dockerfile.historian
+    container_name: scada-historian
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8001
+      INFLUXDB_URL: http://influxdb:8086
+      INFLUXDB_TOKEN: scada_admin_token_2024
+      INFLUXDB_ORG: scada_org
+      INFLUXDB_BUCKET: scada_bucket
+      TZ: Asia/Shanghai
+    ports:
+      - "8001:8001"
+    depends_on:
+      influxdb:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8001/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  alarm-service:
+    build:
+      context: ./alarm-service
+      dockerfile: Dockerfile
+    container_name: scada-alarm-service
+    environment:
+      GO_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8002
+      DATABASE_URL: postgresql://scada_admin:scada_password_2024@postgres:5432/scada_db?sslmode=disable
+      OPC_WS_URL: ws://opc-gateway:8000/ws
+      RULE_EVAL_INTERVAL: 5000
+      TZ: Asia/Shanghai
+    ports:
+      - "8002:8002"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opc-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8002/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  digital-twin:
+    build:
+      context: ./digital-twin
+      dockerfile: Dockerfile
+    container_name: scada-digital-twin
+    environment:
+      NODE_ENV: production
+      HOST: 0.0.0.0
+      PORT: 8003
+      MONGODB_URI: mongodb://scada_admin:scada_password_2024@mongodb:27017/scada_digital_twin?authSource=admin
+      OPC_GATEWAY_URL: http://opc-gateway:8000
+      ALARM_SERVICE_URL: http://alarm-service:8002
+      SNAPSHOT_WIDTH: 1280
+      SNAPSHOT_HEIGHT: 720
+      AUTO_SNAPSHOT_ALARM: "true"
+      TZ: Asia/Shanghai
+    ports:
+      - "8003:8003"
+    depends_on:
+      mongodb:
+        condition: service_healthy
+      opc-gateway:
+        condition: service_healthy
+      alarm-service:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8003/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  mpc-service:
+    build:
+      context: ./mpc-service
+      dockerfile: Dockerfile
+    container_name: scada-mpc-service
+    environment:
+      SIMULATION_MODE: "true"
+      OPC_GATEWAY_URL: http://opc-gateway:8000
+      MPC_HOST: 0.0.0.0
+      MPC_PORT: 8004
+      PREDICTION_HORIZON: 10
+      SAMPLING_TIME: 1.0
+      OPTIMIZER: ipopt
+      TZ: Asia/Shanghai
+    ports:
+      - "8004:8004"
+    depends_on:
+      opc-gateway:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8004/api/v1/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: scada-frontend
+    environment:
+      NODE_ENV: production
+      VITE_API_GATEWAY_URL: /api/gateway
+      VITE_API_HISTORIAN_URL: /api/historian
+      VITE_API_ALARM_URL: /api/alarm
+      VITE_API_DIGITAL_TWIN_URL: /api/digital-twin
+      VITE_WS_GATEWAY_URL: /ws/gateway
+      VITE_WS_ALARM_URL: /ws/alarm
+      TZ: Asia/Shanghai
+    ports:
+      - "3000:80"
+    depends_on:
+      opc-gateway:
+        condition: service_healthy
+      historian:
+        condition: service_healthy
+      alarm-service:
+        condition: service_healthy
+      digital-twin:
+        condition: service_healthy
+      mpc-service:
+        condition: service_healthy
+    networks:
+      - scada-net
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
+    driver: local
+  mongo_data:
+    driver: local
+  influxdb_data:
+    driver: local
+
+networks:
+  scada-net:
+    driver: bridge
+    name: scada-network

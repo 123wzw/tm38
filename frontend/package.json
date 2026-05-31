@@ -1,0 +1,39 @@
+{
+  "name": "scada-web-frontend",
+  "version": "1.0.0",
+  "private": true,
+  "dependencies": {
+    "react": "^18.2.0",
+    "react-dom": "^18.2.0",
+    "react-router-dom": "^6.21.0",
+    "redux": "^5.0.0",
+    "react-redux": "^9.0.4",
+    "@reduxjs/toolkit": "^2.0.1",
+    "antd": "^5.12.0",
+    "@ant-design/icons": "^5.2.6",
+    "three": "^0.160.0",
+    "@react-three/fiber": "^8.15.12",
+    "@react-three/drei": "^9.88.17",
+    "echarts": "^5.4.3",
+    "echarts-for-react": "^3.0.2",
+    "axios": "^1.6.2",
+    "dayjs": "^1.11.10",
+    "recharts": "^2.10.3",
+    "ws": "^8.14.2"
+  },
+  "scripts": {
+    "start": "vite",
+    "build": "vite build",
+    "preview": "vite preview"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-react": "^4.2.1",
+    "vite": "^5.0.8"
+  },
+  "proxy": {
+    "/api": {
+      "target": "http://localhost:8001",
+      "changeOrigin": true
+    }
+  }
+}

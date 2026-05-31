@@ -1,0 +1,7 @@
+FROM telegraf:1.28-alpine
+
+COPY telegraf/telegraf.conf /etc/telegraf/telegraf.conf
+
+RUN apk add --no-cache curl
+
+CMD ["telegraf", "--config", "/etc/telegraf/telegraf.conf"]
